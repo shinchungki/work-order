@@ -970,13 +970,48 @@ function wkDraw(){
 }
 const wkView = r => { const s = wkSections(r.person, r.kind, r.body).map(([l, v]) => `<div><b style="color:var(--accent)">▶ ${esc(l)}</b><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(v)}</div></div>`).join(""), a = wkA(r.body);
   return (s || (a.length ? "" : `<div class="muted">적은 내용이 없습니다.</div>`)) + (a.length ? `<div><b style="color:var(--accent)">▶ 사진·파일 ${a.length}개</b>${wkFilesHTML(a, false)}</div>` : ""); };
+/* ---------- 이사님: 그날 일일보고 AI 요약(서버 함수 wo-summary, 보고가 바뀌었을 때만 새로 만듦) ---------- */
+const SUM_URL = "https://rjtcbntsuboozreqycpp.supabase.co/functions/v1/wo-summary";
+const WK_SUM = [["suggest", "건의"], ["consult", "상담"], ["inquiry", "문의"], ["result", "결과"], ["problem", "문제"]];
+let wkSum = { day: "", state: "idle" }, wkSumSeq = 0;
+async function wkSumLoad(force){
+  const day = ymd(wkDay), seq = ++wkSumSeq;
+  wkSum = { ...(wkSum.day === day ? wkSum : {}), day, state: "loading" }; wkSumDraw();
+  try {
+    const res = await fetch(SUM_URL, { method: "POST", cache: "no-store", headers: { apikey: SB_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ name: me, pin, day, force: !!force }) });
+    const j = await res.json().catch(() => ({ r: "error" }));
+    if (seq !== wkSumSeq || me !== BOSS) return;
+    wkSum = j.r === "ok" ? { day, state: j.empty ? "empty" : "ok", data: j.data, at: j.made_at, n: j.n } : { ...wkSum, day, state: j.r || "error" };
+  } catch(e){ if (seq !== wkSumSeq) return; wkSum = { ...wkSum, day, state: "error" }; }
+  wkSumDraw();
+}
+function wkSumHTML(){
+  const rows = wkRows.filter(r => r.kind === "day"), S = wkSum.day === ymd(wkDay) ? wkSum : { state: "idle" };
+  if (!rows.length) return "";
+  const head = `<div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b style="font-size:18px">${md(wkDay)} 보고 요약 <span class="muted small">AI</span></b><button type="button" id="wksumgo" ${S.state === "loading" ? "disabled" : ""}>${S.data ? "다시 요약" : "요약 만들기"}</button></div>`;
+  const msg = { loading: "요약을 만드는 중입니다… (10~30초)", nokey: "요약 기능을 켜려면 Claude API 키 등록이 필요합니다.", badkey: "Claude API 키가 맞지 않습니다. 키를 다시 등록해 주세요.", busy: "요약 서버가 바빠서 못 만들었습니다. 잠시 뒤 '다시 요약'을 눌러 주세요.", refused: "이 보고들은 요약하지 못했습니다. 원문을 봐 주세요.", bad: "비밀번호를 다시 확인해 주세요.", locked: "비밀번호를 여러 번 틀려 10분간 잠겼습니다." }[S.state] || (S.state === "error" ? "요약을 만들지 못했습니다. '다시 요약'을 눌러 주세요." : "");
+  let body = "";
+  if (S.data){
+    const d = S.data, groups = WK_SUM.filter(([k]) => Array.isArray(d[k]) && d[k].length);
+    body = `<div style="font-weight:600;font-size:17px">${esc(d.headline)}</div>` + groups.map(([k, l]) => `<div><b style="color:${k === "problem" ? "var(--bad)" : "var(--accent)"}">▶ ${l} ${d[k].length}</b><ul style="margin:4px 0 0;padding-left:20px">${d[k].map(x => `<li style="overflow-wrap:anywhere"><b>${esc(x.who)}</b> ${esc(x.text)}</li>`).join("")}</ul></div>`).join("")
+      + `<div class="muted small">${fmtTime(new Date(S.at).getTime())} 기준 · 보고 ${S.n}건${rows.length > S.n || rows.some(r => r.up > new Date(S.at).getTime()) ? ` · <b style="color:var(--bad)">그 뒤 들어오거나 고친 보고가 있습니다. '다시 요약'을 눌러 주세요.</b>` : ""} · AI 요약이라 틀릴 수 있으니 중요한 것은 원문을 확인하세요.</div>`;
+  }
+  return `<div class="panel stack" style="padding:14px;gap:10px">${head}${msg ? `<div class="${S.state === "loading" ? "muted" : "banner"} small">${msg}</div>` : ""}${body}</div>`;
+}
+function wkSumDraw(){
+  const box = document.getElementById("wksum"); if (!box) return;
+  box.innerHTML = wkSumHTML();
+  const b = box.querySelector("#wksumgo"); if (b) b.onclick = () => wkSumLoad(true);
+}
 function wkBossHTML(){
   const rows = wkRows.filter(r => r.kind === wkKind), names = Object.keys(TEAM_OF), miss = names.filter(n => !rows.some(r => r.person === n));
-  return `<div class="panel" style="padding:14px"><b>낸 사람 ${rows.length}명 · 안 낸 사람 ${miss.length}명</b>${miss.length ? `<div class="muted small">안 냄: ${miss.map(esc).join(", ")}</div>` : ""}</div>` +
+  return (wkKind === "day" ? `<div id="wksum">${wkSumHTML()}</div>` : "") + `<div class="panel" style="padding:14px"><b>낸 사람 ${rows.length}명 · 안 낸 사람 ${miss.length}명</b>${miss.length ? `<div class="muted small">안 냄: ${miss.map(esc).join(", ")}</div>` : ""}</div>` +
     (rows.length ? names.flatMap(n => rows.filter(r => r.person === n)).map(r => `<details class="ticket" open><summary><span class="tt">${esc(r.person)} ${newsAt(r.fb, r.person, r.up) > seenAt(wkId(r)) ? `<span class="nb">새 보고</span> ` : ""}<span class="muted small">${esc(TEAM_OF[r.person])}</span></span><span class="small muted">${fmtTime(r.up)}${r.edited ? " 고침" : ""}</span></summary>
       <div class="body">${wkView(r)}${fbHTML(`w|${r.person}|${r.kind}|${r.day}`, r.fb, r.person, r.up)}<div class="row"><button type="button" data-wkcopy="${esc(r.person)}">글 복사</button></div></div></details>`).join("") : `<div class="empty">아직 낸 보고가 없습니다.</div>`);
 }
 function wkBossBind(root){
+  if (wkKind === "day"){ wkSumDraw(); const day = ymd(wkDay); const rs = wkRows.filter(r => r.kind === "day"), stale = wkSum.state === "ok" && (wkSum.n !== rs.length || rs.some(r => r.up > new Date(wkSum.at).getTime()));
+    if (rs.length && (wkSum.day !== day || wkSum.state === "idle" || wkSum.state === "empty" || stale)) wkSumLoad(false); }
   root.querySelectorAll("[data-wkcopy]").forEach(b => b.onclick = () => copyText(wkText(wkRows.find(r => r.kind === wkKind && r.person === b.dataset.wkcopy))));
 }
 function wkInit(){
