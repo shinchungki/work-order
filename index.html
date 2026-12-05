@@ -121,6 +121,13 @@ input[type=text],input[type=password],input[type=date],input[type=number],textar
 .tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:#fff}
 .s-대기{background:#dfe3e8;color:#374151}.pill{padding:4px 12px}
 @media (max-width:480px){dl.kv{grid-template-columns:5em 1fr}.brand small,.who .muted{display:none}header.top .in{flex-wrap:nowrap}.ticket .body{padding:14px 12px}}
+/* 업무보고 사진·파일 */
+.wkfiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-top:6px}
+.wkf{display:flex;flex-direction:column;gap:2px;min-width:0}
+.wkf.doc{grid-column:1/-1;flex-direction:row;align-items:center;gap:8px}
+.wkf img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;border:1px solid var(--line);display:block;background:#eef2f0}
+.wkf .wkdoc{flex:1;min-width:0;overflow-wrap:anywhere;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--ink);text-decoration:none}
+.wkf a[href].wkdoc{color:var(--accent)}
 </style>
 </head>
 <body>
@@ -830,7 +837,78 @@ function wkSections(name, kind, b){
   }
   return S;
 }
-const wkText = r => [`[${WK_KIND[r.kind]}보고] ${wkTitle(r.kind, wkDate(r.day))} ${r.person}`, ...wkSections(r.person, r.kind, r.body).map(([l, v]) => `\n▶ ${l}\n${v}`)].join("\n");
+const wkText = r => [`[${WK_KIND[r.kind]}보고] ${wkTitle(r.kind, wkDate(r.day))} ${r.person}`, ...wkSections(r.person, r.kind, r.body).map(([l, v]) => `\n▶ ${l}\n${v}`), ...(wkA(r.body).length ? [`\n▶ 사진·파일 ${wkA(r.body).length}개 (사이트에서 보기)`] : [])].join("\n");
+/* ---------- 업무보고 첨부(사진·파일): 비공개 저장소, 서버 함수 wo-files가 비밀번호 확인 뒤 주소를 준다 ---------- */
+const FN_URL = "https://rjtcbntsuboozreqycpp.supabase.co/functions/v1/wo-files";
+const WK_MAXF = 10, WK_MAXB = 20 * 1024 * 1024;
+let wkUrls = {}, wkUrlsAt = 0, wkUp = 0;
+const wkA = b => Array.isArray(b?.a) ? b.a.filter(x => x && x.p) : [];
+const wkIsImg = x => /^image\//.test(x.t || "");
+const wkSize = n => n >= 1048576 ? (n / 1048576).toFixed(1) + "MB" : Math.max(1, Math.round((n || 0) / 1024)) + "KB";
+async function wkFn(args){
+  const res = await fetch(FN_URL, { method: "POST", cache: "no-store", headers: { apikey: SB_KEY, "Content-Type": "application/json" }, body: JSON.stringify({ name: me, pin, ...args }) });
+  if (!res.ok) throw new Error(res.status);
+  return res.json();
+}
+// 큰 사진은 긴 변 1600px JPEG로 줄인다(읽지 못하면 그대로 올림)
+async function wkShrink(f){
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(f.type) || f.size < 500 * 1024) return f;
+  try {
+    const bmp = await createImageBitmap(f, { imageOrientation: "from-image" });
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height)), c = document.createElement("canvas");
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
+    const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.82));
+    if (!blob || blob.size >= f.size) return f;
+    return new File([blob], f.name.replace(/\.[^.]+$/, "") + ".jpg", { type: "image/jpeg" });
+  } catch(e){ return f; }
+}
+async function wkAttach(list, b, keep){
+  b.a = wkA(b);
+  const room = WK_MAXF - b.a.length, all = [...list];
+  if (!all.length) return;
+  if (room <= 0) return toast(`사진·파일은 ${WK_MAXF}개까지입니다.`);
+  wkUp++; wkDraw();
+  let ok = 0, fail = 0, big = 0;
+  try {
+    const fs = await Promise.all(all.slice(0, room).map(wkShrink)), go = fs.filter(f => f.size > 0 && f.size <= WK_MAXB);
+    big = fs.length - go.length;
+    if (go.length){
+      const j = await wkFn({ act: "up", day: ymd(wkDay), files: go.map(f => ({ fname: f.name, size: f.size })) });
+      if (j.r !== "ok") throw j.r;
+      const done = await Promise.all(go.map(async (f, i) => {
+        try { const res = await fetch(j.ups[i].url, { method: "PUT", headers: { "Content-Type": f.type || "application/octet-stream" }, body: f }); return res.ok ? f : null; } catch(e){ return null; }
+      }));
+      done.forEach((f, i) => { if (!f){ fail++; return; } const p = j.ups[i].path; b.a.push({ p, n: f.name.slice(0, 120), t: f.type || "", s: f.size }); wkUrls[p] = URL.createObjectURL(f); ok++; });
+    }
+  } catch(e){ fail = all.slice(0, room).length - big - ok; }
+  wkUp--;
+  if (ok) keep();
+  wkDraw();
+  const msg = [ok ? `${ok}개 올렸습니다. 보고를 내야 함께 저장됩니다.` : "", fail ? `${fail}개는 올리지 못했습니다. 다시 해 주세요.` : "", big ? `${big}개는 20MB가 넘어 뺐습니다.` : "", all.length > room ? `${WK_MAXF}개까지만 올립니다.` : ""].filter(Boolean).join(" ");
+  if (msg) toast(msg);
+}
+function wkFilesHTML(a, edit){
+  if (!a.length) return "";
+  return `<div class="wkfiles">${a.map((x, i) => `<div class="wkf${wkIsImg(x) ? "" : " doc"}">${wkIsImg(x)
+      ? `<a data-ap="${esc(x.p)}" target="_blank" rel="noopener" title="${esc(x.n)}"><img data-ap="${esc(x.p)}" alt="${esc(x.n)}" loading="lazy"></a>`
+      : `<a class="wkdoc" data-ap="${esc(x.p)}" data-an="${esc(x.n)}" target="_blank" rel="noopener">📎 ${esc(x.n)} <span class="muted small">${wkSize(x.s)}</span></a>`}${edit ? `<button type="button" class="ghost" data-adel="${i}">빼기</button>` : ""}</div>`).join("")}</div>`;
+}
+// 받은 주소를 화면에 넣는다(다시 그리지 않아 쓰던 글·커서가 그대로)
+function wkApply(){
+  document.querySelectorAll("#wk [data-ap]").forEach(el => {
+    const u = wkUrls[el.dataset.ap]; if (!u) return;
+    if (el.tagName === "IMG"){ if (el.getAttribute("src") !== u) el.src = u; }
+    else el.href = u.startsWith("blob:") || !el.dataset.an ? u : u + "&download=" + encodeURIComponent(el.dataset.an);
+  });
+}
+async function wkSign(){
+  const who = me;
+  if (Date.now() - wkUrlsAt > 45 * 60e3){ wkUrls = Object.fromEntries(Object.entries(wkUrls).filter(([, u]) => u.startsWith("blob:"))); wkUrlsAt = Date.now(); }
+  const ps = [...new Set(wkRows.flatMap(r => wkA(r.body).map(x => x.p)))].filter(p => !wkUrls[p]);
+  if (!ps.length) return;
+  try { const j = await wkFn({ act: "get", paths: ps.slice(0, 60) }); if (who !== me || j.r !== "ok") return; Object.assign(wkUrls, j.urls); wkApply(); } catch(e){}
+}
 // 주간은 일일을, 월간은 주간(없는 주는 일일)을 모아 초안을 만든다
 function wkAuto(kind){
   const days = wkRows.filter(r => r.kind === "day" && r.person === me);
@@ -869,7 +947,7 @@ async function wkLoad(){
     const j = await rpc("wo_work_load", { p_name: me, p_pin: pin, p_from: ymd(wkDay), p_to: ymd(wkEnd(wkKind, wkDay)) });
     if (seq !== wkSeq || who !== me) return;
     if (j.r !== "ok") throw 0;
-    wkRows = j.rows; wkState = "ok";
+    wkRows = j.rows; wkState = "ok"; wkSign();
   } catch(e){ if (seq !== wkSeq || who !== me) return; wkRows = []; wkState = "fail"; }
   wkDraw();
 }
@@ -888,8 +966,10 @@ function wkDraw(){
   root.querySelectorAll("[data-wkmv]").forEach(b => b.onclick = () => { wkDay = wkMove(wkKind, wkDay, Number(b.dataset.wkmv)); wkLoad(); });
   const rt = $("#wkretry"); if (rt) rt.onclick = wkLoad;
   if (wkState === "ok") isBoss ? wkBossBind(root) : wkStaffBind(root);
+  wkApply();
 }
-const wkView = r => wkSections(r.person, r.kind, r.body).map(([l, v]) => `<div><b style="color:var(--accent)">▶ ${esc(l)}</b><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(v)}</div></div>`).join("") || `<div class="muted">적은 내용이 없습니다.</div>`;
+const wkView = r => { const s = wkSections(r.person, r.kind, r.body).map(([l, v]) => `<div><b style="color:var(--accent)">▶ ${esc(l)}</b><div style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(v)}</div></div>`).join(""), a = wkA(r.body);
+  return (s || (a.length ? "" : `<div class="muted">적은 내용이 없습니다.</div>`)) + (a.length ? `<div><b style="color:var(--accent)">▶ 사진·파일 ${a.length}개</b>${wkFilesHTML(a, false)}</div>` : ""); };
 function wkBossHTML(){
   const rows = wkRows.filter(r => r.kind === wkKind), names = Object.keys(TEAM_OF), miss = names.filter(n => !rows.some(r => r.person === n));
   return `<div class="panel" style="padding:14px"><b>낸 사람 ${rows.length}명 · 안 낸 사람 ${miss.length}명</b>${miss.length ? `<div class="muted small">안 냄: ${miss.map(esc).join(", ")}</div>` : ""}</div>` +
@@ -903,7 +983,7 @@ function wkInit(){
   const saved = wkRows.find(r => r.kind === wkKind && r.person === me);
   let d = null; try { d = JSON.parse(load(wkKey())); } catch(e){}
   const b = d || saved?.body || (wkKind === "day" ? {} : wkAuto(wkKind));
-  return { from: d ? "draft" : saved ? "saved" : wkKind === "day" ? "new" : "auto", body: JSON.parse(JSON.stringify({ f: b.f || {}, n: b.n || {}, t: b.t || {}, q: Array.isArray(b.q) ? b.q : [] })) };
+  return { from: d ? "draft" : saved ? "saved" : wkKind === "day" ? "new" : "auto", body: JSON.parse(JSON.stringify({ f: b.f || {}, n: b.n || {}, t: b.t || {}, q: Array.isArray(b.q) ? b.q : [], a: wkA(b) })) };
 }
 const wkQty = (q, i) => `<div class="panel stack" style="padding:12px;gap:10px" data-q="${i}"><div class="row" style="flex-wrap:nowrap"><input type="text" data-qk="name" maxlength="40" placeholder="품목 (예: 목이버섯)" aria-label="품목" value="${esc(q.name)}"><button type="button" class="ghost" data-qdel="${i}" style="flex:none">빼기</button></div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:end">${WK_QTY.map(([k, l]) => `<label class="small">${l}<input type="text" inputmode="decimal" data-qk="${k}" maxlength="15" value="${esc(q[k])}"></label>`).join("")}</div>
@@ -918,7 +998,12 @@ function wkStaffHTML(){
     if (k === "done" && day && me === "배성대") h += `<div class="field"><span class="lab">작업량·원가 <span class="hint">나머지는 자동 계산</span></span>${b.q.map(wkQty).join("")}<button type="button" id="wkqadd" ${b.q.length >= 20 ? "disabled" : ""}>+ 품목 더하기</button></div>`;
     if (k === "safe" && day) h += `<div class="field"><span class="lab">팀별 보고</span><button type="button" id="wkok">빈 칸에 모두 '이상없음' 넣기</button>${WK_TEAMS.map(x => `<label class="small">${x}<input type="text" data-t="${x}" maxlength="500" value="${esc(b.t[x])}"></label>`).join("")}</div>`;
   }
-  return h + `<button type="submit" class="primary">${saved ? "고쳐서 다시 내기" : `${WK_KIND[wkKind]}보고 내기`}</button>${!day && wkForm.from !== "auto" ? `<button type="button" id="wkauto">낸 보고로 초안 다시 만들기</button>` : ""}${from === "draft" ? `<button type="button" id="wkdrop">쓰던 글 버리기</button>` : ""}</form>`;
+  const a = wkA(b);
+  h += `<div class="field"><span class="lab">사진·파일 <span class="hint">${WK_MAXF}개까지 · 큰 사진은 줄여서 올립니다</span></span>${wkFilesHTML(a, true)}
+    ${wkUp ? `<div class="banner small">올리는 중입니다… 끝나면 보고를 내 주세요.</div>` : ""}
+    <div class="row"><button type="button" id="wkpic" ${wkUp || a.length >= WK_MAXF ? "disabled" : ""}>📷 사진 올리기</button><button type="button" id="wkdoc" ${wkUp || a.length >= WK_MAXF ? "disabled" : ""}>📎 파일 올리기</button></div>
+    <input type="file" id="wkpicin" accept="image/*" multiple hidden><input type="file" id="wkdocin" multiple hidden></div>`;
+  return h + `<button type="submit" class="primary" ${wkUp ? "disabled" : ""}>${saved ? "고쳐서 다시 내기" : `${WK_KIND[wkKind]}보고 내기`}</button>${!day && wkForm.from !== "auto" ? `<button type="button" id="wkauto">낸 보고로 초안 다시 만들기</button>` : ""}${from === "draft" ? `<button type="button" id="wkdrop">쓰던 글 버리기</button>` : ""}</form>`;
 }
 function wkStaffBind(root){
   const b = wkForm.body, key = wkKey(), keep = () => { wkForm.touched = true; store(key, JSON.stringify(b)); };
@@ -932,9 +1017,15 @@ function wkStaffBind(root){
   on("#wkok", () => { WK_TEAMS.forEach(x => { if (!String(b.t[x] ?? "").trim()) b.t[x] = "이상없음"; }); keep(); wkDraw(); });
   on("#wkauto", () => { wkForm = { from: "auto", body: wkAuto(wkKind) }; store(key, JSON.stringify(wkForm.body)); wkDraw(); });
   on("#wkdrop", () => { store(key, null); wkForm = null; wkDraw(); });
+  root.querySelectorAll("[data-adel]").forEach(x => x.onclick = () => { b.a = wkA(b); b.a.splice(Number(x.dataset.adel), 1); keep(); wkDraw(); });
+  for (const [btn, inp] of [["#wkpic", "#wkpicin"], ["#wkdoc", "#wkdocin"]]){
+    const i = root.querySelector(inp); on(btn, () => i.click());
+    if (i) i.onchange = () => { const fs = [...i.files]; i.value = ""; wkAttach(fs, b, keep); };
+  }
   root.querySelector("#wkf").onsubmit = async e => {
     e.preventDefault();
-    if (!wkSections(me, wkKind, b).length) return toast("한 칸 이상 적어 주세요.");
+    if (wkUp) return toast("사진·파일을 올리는 중입니다. 끝나면 눌러 주세요.");
+    if (!wkSections(me, wkKind, b).length && !wkA(b).length) return toast("한 칸 이상 적거나 사진·파일을 올려 주세요.");
     if (b.q.some(q => !String(q.name ?? "").trim() && Object.values(q).some(v => String(v ?? "").trim()))) return toast("작업량·원가에 품목 이름을 적어 주세요.");
     const btn = e.target.querySelector("[type=submit]"), seq = wkSeq, who = me; btn.disabled = true;
     const sent = JSON.stringify(b);
