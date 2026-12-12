@@ -313,6 +313,42 @@ function renderPins(){
   });
 }
 
+/* ---------- 카톡 연결: 직원 ↔ 카톡 친구 이름(맥북 발송 프로그램이 이 이름으로 친구를 찾음) ---------- */
+let kkState = "idle", kkRows = [], kkEdit = null;
+async function kkLoad(){
+  kkState = "loading"; renderKakao();
+  try { const j = await rpc("wo_kakao_list", { p_boss: pin }); if (j.r !== "ok") throw 0; kkRows = j.rows; kkState = "ok"; }
+  catch(e){ kkState = "fail"; }
+  if (me === BOSS && adminTab === "kakao") renderKakao();
+}
+function renderKakao(){
+  const pane = $("#pane"); if (!pane) return;
+  if (kkState === "idle") return kkLoad();
+  if (kkState === "loading") { pane.innerHTML = `<div class="empty">불러오는 중입니다…</div>`; return; }
+  if (kkState === "fail") { pane.innerHTML = `<div class="banner">불러오지 못했습니다. 인터넷 연결을 확인해 주세요.</div><button type="button" id="kkretry">다시 불러오기</button>`; $("#kkretry").onclick = kkLoad; return; }
+  const last = x => !x ? `<span class="muted">보낸 기록 없음</span>` : x.state === "sent" ? `<span style="color:var(--accent)">✓ ${fmtTime(x.at)} 보냄</span>` : `<span style="color:var(--bad)">✗ ${fmtTime(x.at)} 실패${x.note ? ` (${esc(x.note)})` : ""}</span>`;
+  pane.innerHTML = `<div class="stack"><p class="muted small" style="margin:0">맥북 카톡에서 이 이름으로 친구를 찾아 보냅니다. <b>카톡 친구 목록에 보이는 이름과 한 글자도 다르지 않게</b> 적어 주세요(띄어쓰기·괄호 포함). 고치면 다음 발송부터 바로 씁니다.</p>
+    ${kkRows.map(r => kkEdit === r.person
+      ? `<form class="panel stack" data-kkf="${esc(r.person)}" style="padding:14px;gap:10px"><b>${esc(r.person)}</b>
+          <label class="small">카톡 친구 이름<input type="text" name="kakao" maxlength="40" value="${esc(r.kakao)}" required></label>
+          <label class="small">친구 목록에 같은 이름이 보이는 줄 수 <span class="hint">즐겨찾기에도 있으면 2</span><select name="rows">${[1,2,3].map(n => `<option ${n === r.rows ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+          <div class="row"><button type="submit" class="primary">저장</button><button type="button" data-kkcancel>취소</button></div></form>`
+      : `<div class="panel row" style="justify-content:space-between;gap:8px"><span style="min-width:0"><b>${esc(r.person)}</b>${r.person === BOSS ? ` <span class="muted small">하루 요약 받는 본인 채팅</span>` : ""}<br><span style="overflow-wrap:anywhere">→ ${esc(r.kakao)}</span>${r.rows > 1 ? ` <span class="muted small">(${r.rows}줄)</span>` : ""}<br><span class="small">${last(r.last)}</span></span><button type="button" data-kkedit="${esc(r.person)}">고치기</button></div>`).join("")}
+    <button type="button" id="kkreload">새로 불러오기</button></div>`;
+  pane.querySelectorAll("[data-kkedit]").forEach(b => b.onclick = () => { kkEdit = b.dataset.kkedit; renderKakao(); pane.querySelector("[data-kkf] input")?.focus(); });
+  pane.querySelectorAll("[data-kkcancel]").forEach(b => b.onclick = () => { kkEdit = null; renderKakao(); });
+  $("#kkreload").onclick = kkLoad;
+  pane.querySelectorAll("[data-kkf]").forEach(f => f.onsubmit = async e => {
+    e.preventDefault();
+    const person = f.dataset.kkf, kakao = f.kakao.value.trim(), rows = Number(f.rows.value), btn = f.querySelector("[type=submit]");
+    if (!kakao) return toast("카톡 이름을 적어 주세요.");
+    btn.disabled = true;
+    try { const r = await rpc("wo_kakao_set", { p_boss: pin, p_person: person, p_kakao: kakao, p_rows: rows }); if (r !== "ok") throw r;
+      const x = kkRows.find(v => v.person === person); x.kakao = kakao; x.rows = rows; kkEdit = null; renderKakao(); toast("저장했습니다. 다음 발송부터 이 이름으로 찾습니다."); }
+    catch(err){ btn.disabled = false; toast(err === "invalid" ? "이름은 1~40자로 적어 주세요." : "저장하지 못했습니다. 다시 눌러 주세요."); }
+  });
+}
+
 /* ---------- shared pieces ---------- */
 function dataNote(){
   if (slow && !(loaded.o && loaded.r)) return `<div class="banner">저장된 지시를 아직 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.</div>`;
@@ -525,7 +561,8 @@ function renderAdmin(){
     <button role="tab" id="tab-routine" aria-selected="${adminTab==="routine"}">루틴업무</button>
     <button role="tab" id="tab-board" aria-selected="${adminTab==="board"}">현황판</button>
     <button role="tab" id="tab-work" aria-selected="${adminTab==="work"}">업무보고<span class="nb" data-nb="work"></span></button>
-    <button role="tab" id="tab-pins" aria-selected="${adminTab==="pins"}">직원 비밀번호</button></div>`;
+    <button role="tab" id="tab-pins" aria-selected="${adminTab==="pins"}">직원 비밀번호</button>
+    <button role="tab" id="tab-kakao" aria-selected="${adminTab==="kakao"}">카톡 연결</button></div>`;
   h += `<div id="pane"></div>`;
   $("#app").innerHTML = h;
   $("#tab-new").onclick = () => { adminTab = "new"; lastSaved = null; issued = {}; render(); };
@@ -534,7 +571,8 @@ function renderAdmin(){
   $("#tab-board").onclick = () => { adminTab = "board"; boardM = boardDay = null; issued = {}; render(); };
   $("#tab-work").onclick = () => { adminTab = "work"; wkState = "idle"; wkKind = "day"; wkDay = null; issued = {}; render(); };
   $("#tab-pins").onclick = () => { adminTab = "pins"; render(); };
-  if (adminTab === "work") wkOpen($("#pane")); else if (adminTab === "new") renderForm(); else if (adminTab === "routine") rtForm ? renderForm(true) : renderRoutines(); else if (adminTab === "board") renderBoard(); else if (adminTab === "pins") renderPins(); else renderList();
+  $("#tab-kakao").onclick = () => { adminTab = "kakao"; kkState = "idle"; kkEdit = null; render(); };
+  if (adminTab === "work") wkOpen($("#pane")); else if (adminTab === "new") renderForm(); else if (adminTab === "routine") rtForm ? renderForm(true) : renderRoutines(); else if (adminTab === "board") renderBoard(); else if (adminTab === "pins") renderPins(); else if (adminTab === "kakao") renderKakao(); else renderList();
   drawNews();
 }
 
@@ -1088,6 +1126,7 @@ function rerenderData(){
   // keep the form intact while the boss is typing
   if (me === BOSS && adminTab === "new"){ const t = document.getElementById("tab-list"); if (t) t.firstChild.textContent = `지시 목록 (${orders.length})`; return; }
   if (me === BOSS && adminTab === "routine" && rtForm) return; // 루틴 쓰는 중
+  if (me === BOSS && adminTab === "kakao") return; // 카톡 연결 보는 중·고치는 중
   if (me && (me === BOSS ? adminTab : staffTab) === "work") return; // 업무보고 보는 중·쓰는 중
   if (document.querySelector("[data-fbform]")) return; // 멘트 쓰는 중
   // keep a half-typed report memo
