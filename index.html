@@ -261,7 +261,7 @@ function logout(){
 }
 function enter(name, p){
   me = name; pin = p; asking = null; store("wo-me", me); store("wo-pin", pin);
-  render(); refresh().catch(() => {}); loadWkNews();
+  render(); refresh().catch(() => {}); loadWkNews(); syncSeen();
 }
 function pinField(id, label, hint){
   return `<div class="field"><label for="${id}">${label} <span class="hint">${hint}</span></label><input type="password" id="${id}" maxlength="64" autocomplete="off"></div>`;
@@ -421,11 +421,11 @@ function dataNote(){
   if (slow && !(loaded.o && loaded.r)) return `<div class="banner">저장된 지시를 아직 불러오지 못했습니다. 인터넷 연결을 확인해 주세요.</div>`;
   return "";
 }
-/* ---------- 새 소식 표시 (본 것은 이 기기에만 기억) ---------- */
-let seenWho = null, seen = {}, wkNews = [], wkNewsAt = 0;
+/* ---------- 새 소식 표시 (본 것은 서버에 모아 웹·휴대폰이 함께 씀. 기기에도 남겨 둠) ---------- */
+let seenWho = null, seen = {}, seenDirty = true, seenBusy = false, seenSyncAt = 0, seenT = 0, wkNews = [], wkNewsAt = 0;
 function seenMap(){
   if (seenWho !== me){
-    seenWho = me; seen = {};
+    seenWho = me; seen = {}; seenDirty = true; seenSyncAt = 0;
     try { seen = JSON.parse(load("wo-seen-" + me)) || {}; } catch(e){}
     if (!seen.base){ seen.base = Date.now() - 7*864e5; store("wo-seen-" + me, JSON.stringify(seen)); } // 처음에는 지난 7일 치부터
   }
@@ -437,6 +437,23 @@ function markSeen(k, at){
   seen[k] = at;
   for (const x of Object.keys(seen)) if (x !== "base" && seen[x] < Date.now() - 35*864e5) delete seen[x];
   store("wo-seen-" + me, JSON.stringify(seen));
+  seenDirty = true; clearTimeout(seenT); seenT = setTimeout(syncSeen, 800);
+}
+// 내가 본 것을 서버에 보내고 다른 기기에서 본 것을 받아 합친다. 실패하면 다음 차례에 다시 보낸다.
+async function syncSeen(){
+  if (!me || !pin || seenBusy) return;
+  const who = me; seenMap();
+  if (!seenDirty && Date.now() - seenSyncAt < 30000) return;
+  const send = seenDirty ? { ...seen } : {};
+  seenBusy = true; seenDirty = false; seenSyncAt = Date.now();
+  try {
+    const j = await rpc("wo_seen", { p_name: who, p_pin: pin, p_seen: send });
+    if (who !== me) return;
+    if (j.r !== "ok") throw 0;
+    for (const [k, v] of Object.entries(j.seen)) seen[k] = k === "base" ? Math.min(seen.base, v) : Math.max(seen[k] || 0, v);
+    store("wo-seen-" + me, JSON.stringify(seen)); drawNews();
+  } catch(e){ if (who === me) seenDirty = true; }
+  finally { seenBusy = false; }
 }
 // 이사님에게는 멘트를 안 단 새 보고, 직원에게는 새 멘트
 const newsAt = (fb, who, at) => me === BOSS ? (who === BOSS || fb?.at >= at ? 0 : at) : who === me ? fb?.at || 0 : 0;
@@ -1213,7 +1230,7 @@ window.addEventListener("hashchange", () => { initHash(); if (me) render(); });
   const saved = load("wo-me"); if (saved && load("wo-pin") && (saved === BOSS || TEAM_OF[saved])){ me = saved; pin = load("wo-pin"); }
   render();
   const timer = setTimeout(() => { if (me && !loaded.o) { slow = true; rerenderData(); } }, 10000);
-  const tick = () => { loadWkNews(); return refresh().then(() => clearTimeout(timer)).catch(() => {}); };
+  const tick = () => { loadWkNews(); syncSeen(); return refresh().then(() => clearTimeout(timer)).catch(() => {}); };
   await tick();
   setInterval(() => { if (!document.hidden) tick(); }, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
